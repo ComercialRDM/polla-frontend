@@ -1203,6 +1203,11 @@ export function oficialPrueba(token, body) {
     return ofPost(token, '/prueba', body);
 }
 
+// Genera las boletas oficiales que falten (dry_run: true solo cuenta). No envía nada.
+export function oficialCompletar(token, body) {
+    return ofPost(token, '/oficiales/completar', body);
+}
+
 export function oficialPorAtender(token) {
     return request(`${OF}/por-atender`, { headers: rifaHeaders(token) });
 }

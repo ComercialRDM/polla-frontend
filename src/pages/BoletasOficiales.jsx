@@ -3,7 +3,7 @@ import {
     oficialResumen, oficialConfig, oficialPropuesta, oficialRevisarLote, oficialAprobarLote, oficialLote, oficialAvanzar,
     oficialDetener, oficialReanudar, oficialPrueba, oficialPorAtender, oficialAtendido, oficialRetenciones, oficialRetener,
     oficialLiberar, oficialImagen, oficialRecordatorios, oficialRecordatorioPrueba, oficialRevisarTandaRec, oficialAprobarTandaRec,
-    oficialAvanzarTandaRec, oficialDetenerTandaRec,
+    oficialAvanzarTandaRec, oficialDetenerTandaRec, oficialCompletar,
 } from '../api';
 
 // Envío de las boletas OFICIALES del sorteo (29/01/2027), que reemplazan a las
@@ -13,6 +13,9 @@ import {
 // reanuda y activa el envío.
 
 const n3 = (n) => String(n).padStart(3, '0');
+const TIPO_LOTE = { oficial: 'Normal', ajuste: 'Ajuste', nuevas: 'Boletas nuevas' };
+// Regla del concurso: todo lote va por WhatsApp y correo (el servidor rechaza otra cosa).
+const CANALES = ['whatsapp', 'correo'];
 const fecha = (iso) => (iso ? new Date(iso).toLocaleString('es-CO', { dateStyle: 'short', timeStyle: 'short' }) : '');
 const pct = (a, b) => (b ? `${((a / b) * 100).toFixed(1).replace('.', ',')} %` : '0 %');
 
@@ -98,6 +101,7 @@ function Interruptor({ token, r, esAdmin, manejar, onCambio }) {
     const pruebas = [
         ['oficial_whatsapp', 'WhatsApp normal'], ['oficial_correo', 'Correo normal'],
         ['ajuste_whatsapp', 'WhatsApp ajuste'], ['ajuste_correo', 'Correo ajuste'],
+        ['nuevas_whatsapp', 'WhatsApp boletas nuevas'], ['nuevas_correo', 'Correo boletas nuevas'],
     ];
     return (
         <section className={`rounded-2xl border-2 p-4 flex flex-col gap-3 ${activo ? 'border-emerald-500 bg-emerald-500/5' : 'border-zinc-700 bg-zinc-900'}`}>
@@ -164,6 +168,31 @@ function Resumen({ r }) {
                 </table>
             </div>
             <p className="text-xs text-zinc-500">{r.retenidas} boleta(s) retenida(s) · {r.carga.boletas} boletas oficiales cargadas ({r.carga.anuladas} anuladas).</p>
+        </section>
+    );
+}
+
+// Boletas vigentes que todavía no tienen su boleta oficial (si falló la generación
+// automática). Generarlas no envía nada y nunca reemplaza una oficial existente.
+function OficialesFaltantes({ token, r, esAdmin, manejar, onCambio }) {
+    const [aviso, setAviso] = useState(null);
+    const [ocupado, setOcupado] = useState(false);
+    if (!r.faltan_oficial) return <p className="text-xs text-emerald-300">✓ Todas las boletas vigentes tienen su boleta oficial.</p>;
+    async function generar() {
+        setOcupado(true); setAviso(null);
+        try {
+            const res = manejar(await oficialCompletar(token, { dry_run: false }));
+            setAviso(res?.success
+                ? { tipo: 'ok', texto: `Se generaron ${res.generadas.length} boleta(s) oficial(es). Faltan ${res.faltan}.` }
+                : { tipo: 'error', texto: res?.error || res?.detenido || `Fallaron: ${(res?.fallidas || []).map((f) => `${n3(f.numero)} (${f.error})`).join(', ')}` });
+            onCambio();
+        } finally { setOcupado(false); }
+    }
+    return (
+        <section className="rounded-xl border border-amber-400/50 bg-amber-400/5 px-4 py-3 flex flex-col gap-2">
+            <p className="text-sm text-amber-200">⚠ {r.faltan_oficial} boleta(s) vigente(s) sin boleta oficial (quedaron para reintento).</p>
+            {esAdmin && <button type="button" disabled={ocupado} onClick={generar} className={`${boton} bg-amber-400 text-zinc-950 self-start`}>Generar las que faltan (hasta 50)</button>}
+            <Aviso aviso={aviso} />
         </section>
     );
 }
@@ -240,7 +269,7 @@ function DetalleLote({ token, id, esAdmin, manejar, onVer, onCambio }) {
         <section className="flex flex-col gap-4">
             <div className="flex items-start justify-between gap-3 flex-wrap">
                 <div>
-                    <h3 className="text-xl font-bold">Lote {lote.id} · {lote.tipo === 'ajuste' ? 'Ajuste' : 'Normal'} · {lote.canales.join(' + ')}</h3>
+                    <h3 className="text-xl font-bold">Lote {lote.id} · {TIPO_LOTE[lote.tipo] || lote.tipo} · {lote.canales.join(' + ')}</h3>
                     <p className="text-xs text-zinc-400">Aprobado por {lote.aprobado_por} · {fecha(lote.creado_en)} · {hechos} de {d.clientes.length} clientes procesados</p>
                     {lote.motivo && <p className="text-sm text-amber-200 mt-1">Motivo: {lote.motivo}</p>}
                 </div>
@@ -313,13 +342,13 @@ function Lotes({ token, r, esAdmin, manejar, onVer, onCambio, loteInicial }) {
                     <button key={l.id} type="button" onClick={() => setActual(l.id)}
                         title={`${(ESTADO_LOTE[l.estado] || [l.estado])[0]} · ${l.clientes} clientes · ${l.enviados} enviados · ${l.fallidos} fallidos`}
                         className={`min-w-9 h-9 px-2 rounded-lg text-sm font-bold ${(ESTADO_LOTE[l.estado] || ['', 'bg-zinc-800'])[1]} ${l.id === actual ? 'ring-2 ring-white' : ''}`}>
-                        {l.tipo === 'ajuste' ? 'A' : ''}{l.id}
+                        {l.tipo === 'ajuste' ? 'A' : l.tipo === 'nuevas' ? 'N' : ''}{l.id}
                     </button>
                 ))}
             </div>
             <div className="flex gap-3 flex-wrap text-xs text-zinc-400">
                 {Object.entries(ESTADO_LOTE).map(([k, [t, c]]) => <span key={k} className="flex items-center gap-1"><span className={`w-3 h-3 rounded ${c}`} />{t}</span>)}
-                <span>· "A" = lote de ajuste</span>
+                <span>· "A" = lote de ajuste · "N" = boletas nuevas</span>
             </div>
             {actual && <DetalleLote key={actual} token={token} id={actual} esAdmin={esAdmin} manejar={manejar} onVer={onVer} onCambio={onCambio} />}
         </section>
@@ -329,7 +358,7 @@ function Lotes({ token, r, esAdmin, manejar, onVer, onCambio, loteInicial }) {
 // ── Nuevo lote: propuesta → revisión del servidor → aprobación ───────────────
 function NuevoLote({ token, esAdmin, manejar, onVer, onCreado }) {
     const [tipo, setTipo] = useState('oficial');
-    const [canales, setCanales] = useState(['whatsapp', 'correo']);
+    const canales = CANALES;
     const [cantidad, setCantidad] = useState(50);
     const [prop, setProp] = useState(null);
     const [marcados, setMarcados] = useState({});
@@ -394,22 +423,16 @@ function NuevoLote({ token, esAdmin, manejar, onVer, onCreado }) {
                 <label className="flex flex-col gap-1 text-xs text-zinc-400">Tipo
                     <select value={tipo} onChange={(e) => setTipo(e.target.value)} className={campo}>
                         <option value="oficial">Normal</option><option value="ajuste">Ajuste (Aranjuez)</option>
+                        <option value="nuevas">Boletas nuevas (en vivo, por corte)</option>
                     </select>
                 </label>
-                <fieldset className="flex flex-col gap-1 text-xs text-zinc-400">Canales
-                    <span className="flex gap-3 text-sm text-white py-2">
-                        {['whatsapp', 'correo'].map((c) => (
-                            <label key={c} className="flex gap-1 items-center">
-                                <input type="checkbox" checked={canales.includes(c)} onChange={(e) => setCanales((p) => (e.target.checked ? [...p, c] : p.filter((x) => x !== c)))} />
-                                {c === 'whatsapp' ? 'WhatsApp' : 'Correo'}
-                            </label>
-                        ))}
-                    </span>
-                </fieldset>
+                <div className="flex flex-col gap-1 text-xs text-zinc-400">Canales
+                    <span className="text-sm text-white py-2">WhatsApp + correo <span className="text-zinc-500">(obligatorio)</span></span>
+                </div>
                 <label className="flex flex-col gap-1 text-xs text-zinc-400">Clientes (máx. 60)
                     <input type="number" min={1} max={60} value={cantidad} onChange={(e) => setCantidad(Math.min(60, Math.max(1, Number(e.target.value) || 1)))} className={`${campo} w-24`} />
                 </label>
-                <button type="button" disabled={ocupado || !canales.length} onClick={cargar} className={`${boton} bg-white text-zinc-950`}>Proponer siguientes clientes</button>
+                <button type="button" disabled={ocupado} onClick={cargar} className={`${boton} bg-white text-zinc-950`}>Proponer siguientes clientes</button>
             </div>
 
             <Aviso aviso={aviso} />
@@ -419,7 +442,16 @@ function NuevoLote({ token, esAdmin, manejar, onVer, onCreado }) {
                     <p className="text-sm text-zinc-300">
                         {prop.disponibles} clientes listos para enviar · se proponen {prop.clientes.length}. Quedan fuera:{' '}
                         {Object.entries(prop.excluidos).map(([m, n]) => `${m} (${n})`).join(' · ') || 'ninguno'}.
+                        {(prop.solo_whatsapp > 0 || prop.solo_correo > 0) && <> Solo por un canal: {prop.solo_whatsapp} solo WhatsApp · {prop.solo_correo} solo correo.</>}
                     </p>
+                    {prop.tipo === 'nuevas' && (
+                        <div className="text-xs text-zinc-300 flex flex-col gap-1">
+                            <p>Cortes cerrados: {prop.cortes.map((g) => `${g.corte ? fecha(g.corte) : 'sin corte'} (${g.clientes} clientes, ${g.boletas} boletas)`).join(' · ') || 'ninguno'}.
+                                {prop.boletas_en_corte_abierto > 0 && ` ${prop.boletas_en_corte_abierto} boleta(s) esperan a que cierre su corte.`}
+                                {prop.repetidos > 0 && ` ${prop.repetidos} cliente(s) ya habían recibido otras boletas (solo se les envían las nuevas).`}</p>
+                            {!prop.en_horario && <p className="text-amber-300">Fuera de horario: las boletas nuevas solo salen entre 8:00 a. m. y 7:00 p. m.</p>}
+                        </div>
+                    )}
                     <div className="overflow-x-auto rounded-xl border border-zinc-800 max-h-[28rem]">
                         <table className="w-full text-sm">
                             <thead className="bg-zinc-900 text-zinc-400 text-left sticky top-0">
@@ -431,11 +463,18 @@ function NuevoLote({ token, esAdmin, manejar, onVer, onCreado }) {
                             </thead>
                             <tbody>
                                 {prop.clientes.map((c) => {
-                                    const p = revision?.r?.revision?.find((x) => x.clave === c.clave)?.problemas || [];
+                                    const rev = revision?.r?.revision?.find((x) => x.clave === c.clave);
+                                    const p = rev?.problemas || [];
+                                    const avisos = [...new Set([...(c.avisos || []), ...(rev?.avisos || [])])];
+                                    const avisoCanal = rev?.aviso_canal || c.aviso_canal;
                                     return (
                                         <tr key={c.clave} className={`border-t border-zinc-800 align-top ${p.length ? 'bg-red-500/10' : ''}`}>
                                             <td className="px-3 py-2"><input type="checkbox" checked={!!marcados[c.clave]} onChange={(e) => setMarcados((m) => ({ ...m, [c.clave]: e.target.checked }))} /></td>
                                             <td className="px-3 py-2"><div className="font-semibold text-white">{c.nombre}</div><div className="text-xs text-zinc-500">{c.sedes.join(', ')} · {c.facturas.join(', ')}</div>
+                                                {c.cliente_repetido && <div className="text-xs text-sky-300">Ya recibió {c.ya_recibidas.map(n3).join(', ')}: solo se le envían las nuevas</div>}
+                                                {c.corte && <div className="text-xs text-zinc-500">Corte {fecha(c.corte)}</div>}
+                                                {avisoCanal && <div className="text-xs text-amber-300">📵 {avisoCanal}</div>}
+                                                {avisos.map((x) => <div key={x} className="text-xs text-zinc-400">ℹ {x}</div>)}
                                                 {p.map((x) => <div key={x} className="text-xs text-red-300">⚠ {x}</div>)}</td>
                                             <td className="px-3 py-2"><Boletas numeros={c.numeros} anuladas={c.anuladas} onVer={onVer} /></td>
                                             <td className="px-3 py-2 text-xs">{c.celular && <div>{c.celular}</div>}{c.correo && <div className="break-all">{c.correo}</div>}</td>
@@ -457,7 +496,7 @@ function NuevoLote({ token, esAdmin, manejar, onVer, onCreado }) {
 
                     <div className="rounded-2xl border-2 border-amber-400/60 bg-amber-400/5 p-4 flex flex-col gap-3">
                         <p className="font-bold">Paso 1 · Verificación del servidor ({elegidos.length} clientes)</p>
-                        <p className="text-xs text-zinc-400">El servidor vuelve a revisar cada cliente: duplicados de celular o correo, cancelados, retenidos, ya enviados u otro lote activo. No envía nada.</p>
+                        <p className="text-xs text-zinc-400">El servidor vuelve a revisar cada cliente: duplicados de celular o correo, cancelados, retenidos, ya enviados u otro lote activo{tipo === 'nuevas' ? ', y la triple verificación de duplicados (factura, cédula y nombre)' : ''}. No envía nada.</p>
                         <button type="button" disabled={ocupado || !elegidos.length} onClick={revisar} className={`${boton} bg-amber-400 text-zinc-950 self-start`}>Verificar lista</button>
                         {verificacion?.success && <p className="text-emerald-300 text-sm">✓ Los {verificacion.clientes} clientes pasaron la verificación.</p>}
                         {problemas.length > 0 && <p className="text-red-300 text-sm">✗ {problemas.length} cliente(s) con problemas (en rojo arriba). Desmárcalos y verifica otra vez.</p>}
@@ -858,7 +897,7 @@ export default function BoletasOficiales({ token, rol, manejar, onAmpliar }) {
                 <button type="button" onClick={cargar} className="px-3 py-2 rounded-full text-sm bg-zinc-900 text-zinc-400">↻ Actualizar</button>
             </div>
             <Aviso aviso={aviso} />
-            {vista === 'resumen' && <Resumen r={r} />}
+            {vista === 'resumen' && <><Resumen r={r} /><OficialesFaltantes token={token} r={r} esAdmin={esAdmin} manejar={manejar} onCambio={cargar} /></>}
             {vista === 'lotes' && <Lotes key={loteNuevo || 0} token={token} r={r} esAdmin={esAdmin} manejar={manejar} onVer={ver} onCambio={cargar} loteInicial={loteNuevo} />}
             {vista === 'nuevo' && <NuevoLote token={token} esAdmin={esAdmin} manejar={manejar} onVer={ver}
                 onCreado={async (id) => { await cargar(); setLoteNuevo(id); setVista('lotes'); setAviso({ tipo: 'ok', texto: `Lote ${id} aprobado. Revísalo y envíalo desde aquí.` }); }} />}
