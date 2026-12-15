@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     oficialResumen, oficialConfig, oficialPropuesta, oficialRevisarLote, oficialAprobarLote, oficialLote, oficialAvanzar,
     oficialDetener, oficialReanudar, oficialPrueba, oficialPorAtender, oficialAtendido, oficialRetenciones, oficialRetener,
-    oficialLiberar, oficialImagen,
+    oficialLiberar, oficialImagen, oficialRecordatorios, oficialRecordatorioPrueba, oficialRevisarTandaRec, oficialAprobarTandaRec,
+    oficialAvanzarTandaRec, oficialDetenerTandaRec,
 } from '../api';
 
 // Envío de las boletas OFICIALES del sorteo (29/01/2027), que reemplazan a las
@@ -603,6 +604,211 @@ function Retenidas({ token, esAdmin, manejar, onVer, onCambio }) {
 }
 
 // ── Pestaña principal ────────────────────────────────────────────────────────
+// ── Recordatorios: pedir la confirmación de datos una sola vez ───────────────
+const CASOS = {
+    A: ['A · Vio sus boletas y no contestó', 'Se le reenvía la pregunta "¿Tus datos están correctos?" (WhatsApp, entre 3 y 22 h después de abrir; sin plantilla).'],
+    B: ['B · No tocó ningún botón', 'Plantilla de recordatorio por WhatsApp, 24 h o más después del envío.'],
+    C: ['C · Solo correo', 'Correo de recordatorio con los botones de confirmación, 48 h o más después del envío.'],
+};
+const ESTADO_TANDA = {
+    aprobada: ['Aprobada, sin enviar', 'bg-sky-500 text-zinc-950'],
+    enviando: ['Enviando', 'bg-amber-400 text-zinc-950'],
+    detenida: ['Detenida', 'bg-red-500 text-white'],
+    terminada: ['Terminada', 'bg-emerald-500 text-zinc-950'],
+};
+
+function TandaRec({ token, t, esAdmin, manejar, onCambio }) {
+    const [motivo, setMotivo] = useState('');
+    const [ocupado, setOcupado] = useState(false);
+    const [aviso, setAviso] = useState(null);
+    const parar = useRef(false);
+    const [eTxt, eCls] = ESTADO_TANDA[t.estado] || [t.estado, 'bg-zinc-700'];
+    const pendientes = t.clientes - t.enviados - t.fallidos - t.omitidos;
+
+    async function enviar() {
+        setOcupado(true); setAviso(null); parar.current = false;
+        try {
+            for (;;) {
+                const r = manejar(await oficialAvanzarTandaRec(token, t.id, 5));
+                if (!r?.success) { setAviso({ tipo: 'error', texto: r?.error || 'No se pudo enviar' }); break; }
+                await onCambio();
+                if (r.estado_tanda !== 'enviando' || !r.pendientes || parar.current) break;
+                await new Promise((ok) => setTimeout(ok, 1500));
+            }
+        } finally { setOcupado(false); }
+    }
+    async function detener() {
+        parar.current = true;
+        const r = manejar(await oficialDetenerTandaRec(token, t.id, motivo));
+        setAviso(r?.success ? { tipo: 'ok', texto: 'Tanda detenida.' } : { tipo: 'error', texto: r?.error || 'No se pudo detener' });
+        await onCambio();
+    }
+    return (
+        <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-3 flex flex-col gap-2">
+            <div className="flex flex-wrap gap-2 items-center justify-between">
+                <p className="font-bold">Tanda {t.id} · caso {t.caso} · {t.clientes} clientes</p>
+                <span className={`px-3 py-1 rounded-full text-xs font-bold ${eCls}`}>{eTxt}</span>
+            </div>
+            <p className="text-xs text-zinc-400">Aprobada por {t.aprobado_por} · {fecha(t.creado_en)} · enviados {t.enviados} · fallidos {t.fallidos} · omitidos {t.omitidos}{t.motivo ? ` · ${t.motivo}` : ''}</p>
+            {['aprobada', 'enviando'].includes(t.estado) && (
+                <div className="flex gap-2 flex-wrap items-center">
+                    {esAdmin && <button type="button" disabled={ocupado} onClick={enviar} className={`${boton} bg-emerald-500 text-zinc-950`}>📤 Enviar recordatorios ({pendientes} pendientes)</button>}
+                    <input value={motivo} onChange={(e) => setMotivo(e.target.value)} placeholder="Motivo para detener" className={`${campo} w-56`} />
+                    <button type="button" disabled={!motivo.trim()} onClick={detener} className={`${boton} bg-red-600 text-white`}>⛔ Detener</button>
+                </div>
+            )}
+            <Aviso aviso={aviso} />
+        </div>
+    );
+}
+
+function Recordatorios({ token, esAdmin, manejar, onVer }) {
+    const [caso, setCaso] = useState('A');
+    const [datos, setDatos] = useState(null);
+    const [version, setVersion] = useState(0);
+    const [marcados, setMarcados] = useState({});
+    const [revision, setRevision] = useState(null);
+    const [confirmacion, setConfirmacion] = useState('');
+    const [codigo, setCodigo] = useState('');
+    const [correoPrueba, setCorreoPrueba] = useState('');
+    const [aviso, setAviso] = useState(null);
+    const [ocupado, setOcupado] = useState(false);
+
+    useEffect(() => {
+        let vivo = true;
+        oficialRecordatorios(token, caso, 60).then((res) => {
+            if (!vivo) return;
+            const r = manejar(res);
+            if (!r?.success) { setAviso({ tipo: 'error', texto: r?.error || 'No se pudieron cargar los recordatorios' }); return; }
+            setDatos(r);
+            setMarcados(Object.fromEntries(r.propuesta.map((c) => [c.clave, true])));
+        });
+        return () => { vivo = false; };
+    }, [token, manejar, caso, version]);
+    const recargar = useCallback(async () => setVersion((v) => v + 1), []);
+
+    const propuesta = datos?.caso === caso ? datos.propuesta : [];
+    const elegidos = propuesta.filter((c) => marcados[c.clave]).map((c) => c.clave);
+    const claveLista = JSON.stringify([caso, elegidos]);
+    const verificacion = revision?.clave === claveLista ? revision.r : null;
+    const problemas = (verificacion?.revision || []).filter((x) => x.problemas?.length);
+
+    async function revisar() {
+        setOcupado(true); setAviso(null);
+        try {
+            const r = manejar(await oficialRevisarTandaRec(token, { caso, claves: elegidos }));
+            setRevision({ clave: claveLista, r });
+            if (!r?.success) setAviso({ tipo: 'error', texto: r?.error || 'Hay clientes con problemas: quítalos de la lista.' });
+        } finally { setOcupado(false); }
+    }
+    async function aprobar() {
+        setOcupado(true); setAviso(null);
+        try {
+            const r = manejar(await oficialAprobarTandaRec(token, { caso, claves: elegidos, confirmacion, codigo_2fa: codigo }));
+            setCodigo('');
+            if (!r?.success) { setAviso({ tipo: 'error', texto: r?.error || 'No se pudo aprobar la tanda' }); return; }
+            setRevision(null); setConfirmacion('');
+            setAviso({ tipo: 'ok', texto: `Tanda ${r.tanda_id} aprobada. Envíala abajo con el interruptor activo.` });
+            await recargar();
+        } finally { setOcupado(false); }
+    }
+    async function prueba() {
+        const primero = propuesta.find((c) => marcados[c.clave]);
+        setOcupado(true); setAviso(null);
+        try {
+            const r = manejar(await oficialRecordatorioPrueba(token, { caso, clave: primero?.clave, correo_prueba: correoPrueba }));
+            setAviso(r?.success
+                ? { tipo: 'ok', texto: `Prueba del caso ${caso} enviada (${caso === 'C' ? correoPrueba : 'número de control'}). Revísala antes de aprobar.` }
+                : { tipo: 'error', texto: r?.error || r?.resultado?.detalle || 'La prueba falló' });
+            await recargar();
+        } finally { setOcupado(false); }
+    }
+
+    if (!datos) return <><Aviso aviso={aviso} /><p className="text-zinc-400">Cargando recordatorios…</p></>;
+    return (
+        <section className="flex flex-col gap-4">
+            <p className="rounded-xl bg-zinc-900 border border-zinc-800 px-4 py-3 text-sm text-zinc-300">
+                A cada cliente se le recuerda <b>una sola vez</b> que confirme sus datos. No se le recuerda a quien ya respondió, canceló o tiene boletas retenidas.
+                Solo sale con el interruptor activo y entre 8:00 a. m. y 7:00 p. m.{' '}
+                {!datos.en_horario && <b className="text-amber-300">Ahora está fuera de horario.</b>}
+                {datos.efecto?.recordados > 0 && <> · Recordados: <b>{datos.efecto.recordados}</b>, respondieron después: <b>{datos.efecto.respondieron_despues}</b> ({pct(datos.efecto.respondieron_despues, datos.efecto.recordados)}).</>}
+            </p>
+            <div className="flex gap-2 flex-wrap">
+                {Object.entries(CASOS).map(([k, [t]]) => (
+                    <button key={k} type="button" onClick={() => { setCaso(k); setRevision(null); setAviso(null); }}
+                        className={`px-4 py-2 rounded-full text-sm font-bold ${caso === k ? 'bg-amber-400 text-zinc-950' : 'bg-zinc-800 text-zinc-300'}`}>
+                        {t} ({datos.conteo[k]}) {datos.pruebas_ok[k] ? '✓' : '○'}
+                    </button>
+                ))}
+            </div>
+            <p className="text-xs text-zinc-400">{CASOS[caso][1]} {datos.pruebas_ok[caso] ? '✓ Prueba hecha.' : '○ Falta la prueba de este caso.'}
+                {caso === 'B' && !datos.flow_ns_oficial_recordatorio && <b className="text-amber-300"> Falta configurar la plantilla de recordatorio (flow) en ManyChat.</b>}</p>
+            <Aviso aviso={aviso} />
+
+            {esAdmin && (
+                <div className="flex gap-2 flex-wrap items-center text-sm">
+                    <span className="text-zinc-400">Prueba del caso {caso}{caso === 'B' ? ' (con los datos del primer cliente marcado)' : ''}:</span>
+                    {caso === 'C' && <input value={correoPrueba} onChange={(e) => setCorreoPrueba(e.target.value.trim())} placeholder="correo de prueba" className={`${campo} w-56`} />}
+                    <button type="button" disabled={ocupado || (caso === 'C' && !correoPrueba)} onClick={prueba} className={`${boton} bg-zinc-800 text-white`}>
+                        {caso === 'C' ? '📧 al correo de prueba' : '📲 al número de control'}</button>
+                </div>
+            )}
+
+            {propuesta.length === 0 ? <p className="text-zinc-400 text-sm">No hay clientes para recordar en el caso {caso} en este momento.</p> : (
+                <>
+                    <div className="overflow-x-auto rounded-xl border border-zinc-800 max-h-[24rem]">
+                        <table className="w-full text-sm">
+                            <thead className="bg-zinc-900 text-zinc-400 text-left sticky top-0">
+                                <tr>
+                                    <th className="px-3 py-2"><input type="checkbox" checked={elegidos.length === propuesta.length}
+                                        onChange={(e) => setMarcados(Object.fromEntries(propuesta.map((c) => [c.clave, e.target.checked])))} /></th>
+                                    <th className="px-3 py-2">Cliente</th><th className="px-3 py-2">Boletas</th><th className="px-3 py-2">Destino</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {propuesta.map((c) => {
+                                    const p = verificacion?.revision?.find((x) => x.clave === c.clave)?.problemas || [];
+                                    return (
+                                        <tr key={c.clave} className={`border-t border-zinc-800 align-top ${p.length ? 'bg-red-500/10' : ''}`}>
+                                            <td className="px-3 py-2"><input type="checkbox" checked={!!marcados[c.clave]} onChange={(e) => setMarcados((m) => ({ ...m, [c.clave]: e.target.checked }))} /></td>
+                                            <td className="px-3 py-2"><div className="font-semibold text-white">{c.nombre}</div><div className="text-xs text-zinc-500">{(c.sedes || []).join(', ')}</div>
+                                                {p.map((x) => <div key={x} className="text-xs text-red-300">⚠ {x}</div>)}</td>
+                                            <td className="px-3 py-2"><Boletas numeros={c.numeros} onVer={onVer} /></td>
+                                            <td className="px-3 py-2 text-xs break-all">{c.destino}</td>
+                                        </tr>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                    <div className="rounded-2xl border-2 border-amber-400/60 bg-amber-400/5 p-4 flex flex-col gap-3">
+                        <p className="font-bold">Paso 1 · Verificación del servidor ({elegidos.length} clientes)</p>
+                        <button type="button" disabled={ocupado || !elegidos.length} onClick={revisar} className={`${boton} bg-amber-400 text-zinc-950 self-start`}>Verificar lista</button>
+                        {verificacion?.success && <p className="text-emerald-300 text-sm">✓ Los {verificacion.clientes} clientes pasaron la verificación.</p>}
+                        {problemas.length > 0 && <p className="text-red-300 text-sm">✗ {problemas.length} cliente(s) con problemas. Desmárcalos y verifica otra vez.</p>}
+                        {verificacion?.success && (esAdmin ? (
+                            <>
+                                <p className="font-bold mt-2">Paso 2 · Aprobar la tanda</p>
+                                <div className="flex gap-2 flex-wrap items-center">
+                                    <input value={confirmacion} onChange={(e) => setConfirmacion(e.target.value.replace(/\D/g, ''))} inputMode="numeric"
+                                        placeholder={`Escribe ${elegidos.length} para confirmar`} className={`${campo} w-56`} />
+                                    <CampoCodigo valor={codigo} onCambio={setCodigo} />
+                                    <button type="button" disabled={ocupado || confirmacion !== String(elegidos.length) || codigo.length !== 6} onClick={aprobar}
+                                        className={`${boton} bg-emerald-500 text-zinc-950`}>Aprobar tanda de {elegidos.length} clientes</button>
+                                </div>
+                            </>
+                        ) : <p className="text-xs text-zinc-400">Solo un administrador puede aprobar.</p>)}
+                    </div>
+                </>
+            )}
+
+            <h3 className="font-bold mt-2">Tandas de recordatorios</h3>
+            {datos.tandas.length === 0 ? <p className="text-zinc-400 text-sm">Todavía no hay tandas.</p>
+                : datos.tandas.map((t) => <TandaRec key={t.id} token={token} t={t} esAdmin={esAdmin} manejar={manejar} onCambio={recargar} />)}
+        </section>
+    );
+}
+
 export default function BoletasOficiales({ token, rol, manejar, onAmpliar }) {
     const [r, setR] = useState(null);
     const [vista, setVista] = useState('resumen');
@@ -636,7 +842,7 @@ export default function BoletasOficiales({ token, rol, manejar, onAmpliar }) {
     if (!r) return <><Aviso aviso={aviso} /><p className="text-zinc-400">Cargando boletas oficiales…</p></>;
     const pestañas = [
         ['resumen', '📊 Resumen'], ['lotes', `📦 Lotes (${r.lotes.length})`], ['nuevo', '➕ Nuevo lote'],
-        ['atender', `🆘 Por atender (${r.por_atender})`], ['retenidas', `⏸ Retenidas (${r.retenidas})`],
+        ['atender', `🆘 Por atender (${r.por_atender})`], ['recordatorios', '🔔 Recordatorios'], ['retenidas', `⏸ Retenidas (${r.retenidas})`],
     ];
     return (
         <div className="flex flex-col gap-5">
@@ -657,6 +863,7 @@ export default function BoletasOficiales({ token, rol, manejar, onAmpliar }) {
             {vista === 'nuevo' && <NuevoLote token={token} esAdmin={esAdmin} manejar={manejar} onVer={ver}
                 onCreado={async (id) => { await cargar(); setLoteNuevo(id); setVista('lotes'); setAviso({ tipo: 'ok', texto: `Lote ${id} aprobado. Revísalo y envíalo desde aquí.` }); }} />}
             {vista === 'atender' && <PorAtender token={token} manejar={manejar} onVer={ver} onCambio={cargar} />}
+            {vista === 'recordatorios' && <Recordatorios token={token} esAdmin={esAdmin} manejar={manejar} onVer={ver} />}
             {vista === 'retenidas' && <Retenidas token={token} esAdmin={esAdmin} manejar={manejar} onVer={ver} onCambio={cargar} />}
         </div>
     );

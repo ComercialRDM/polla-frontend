@@ -1232,3 +1232,33 @@ export async function oficialImagen(token, numero) {
     const sha256 = [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('');
     return { url: URL.createObjectURL(blob), sha256 };
 }
+
+// Recordatorio de confirmación de datos (una vez por cliente)
+export function oficialRecordatorios(token, caso, cantidad = 50) {
+    const q = new URLSearchParams({ caso, cantidad: String(cantidad) });
+    return request(`${OF}/recordatorios?${q}`, { headers: rifaHeaders(token) });
+}
+
+export function oficialRecordatorioPrueba(token, body) {
+    return ofPost(token, '/recordatorios/prueba', body);
+}
+
+export function oficialRevisarTandaRec(token, body) {
+    return ofPost(token, '/recordatorios/tandas', { ...body, dry_run: true });
+}
+
+export function oficialAprobarTandaRec(token, body) {
+    return ofPost(token, '/recordatorios/tandas', { ...body, dry_run: false });
+}
+
+export function oficialAvanzarTandaRec(token, id, cantidad) {
+    return ofPost(token, `/recordatorios/tandas/${id}/avanzar`, { cantidad });
+}
+
+export function oficialDetenerTandaRec(token, id, motivo) {
+    return ofPost(token, `/recordatorios/tandas/${id}/detener`, { motivo });
+}
+
+export function oficialTandaRec(token, id) {
+    return request(`${OF}/recordatorios/tandas/${id}`, { headers: rifaHeaders(token) });
+}
