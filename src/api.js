@@ -1157,3 +1157,78 @@ export function rifaRecordatorioPrueba(token) {
 export function rifaRecordatorioLote(token, cantidad) {
     return request('/api/admin/rifa/envio/recordatorio/lote', { method: 'POST', headers: rifaHeaders(token), body: JSON.stringify({ cantidad }) });
 }
+
+// ── Sorteo: envío de las boletas OFICIALES (pestaña "Boletas oficiales") ─────
+const OF = '/api/admin/rifa/oficial';
+const ofPost = (token, ruta, body = {}) => request(`${OF}${ruta}`, { method: 'POST', headers: rifaHeaders(token), body: JSON.stringify(body) });
+
+export function oficialResumen(token) {
+    return request(`${OF}/resumen`, { headers: rifaHeaders(token) });
+}
+
+export function oficialConfig(token, body) {
+    return ofPost(token, '/config', body);
+}
+
+export function oficialPropuesta(token, { tipo, canales, cantidad }) {
+    const q = new URLSearchParams({ tipo, canales: canales.join(','), cantidad: String(cantidad) });
+    return request(`${OF}/propuesta?${q}`, { headers: rifaHeaders(token) });
+}
+
+export function oficialRevisarLote(token, body) {
+    return ofPost(token, '/lotes', { ...body, dry_run: true });
+}
+
+export function oficialAprobarLote(token, body) {
+    return ofPost(token, '/lotes', { ...body, dry_run: false });
+}
+
+export function oficialLote(token, id) {
+    return request(`${OF}/lotes/${id}`, { headers: rifaHeaders(token) });
+}
+
+export function oficialAvanzar(token, id, cantidad) {
+    return ofPost(token, `/lotes/${id}/avanzar`, { cantidad });
+}
+
+export function oficialDetener(token, id, motivo) {
+    return ofPost(token, `/lotes/${id}/detener`, { motivo });
+}
+
+export function oficialReanudar(token, id, codigo2fa) {
+    return ofPost(token, `/lotes/${id}/reanudar`, { codigo_2fa: codigo2fa });
+}
+
+export function oficialPrueba(token, body) {
+    return ofPost(token, '/prueba', body);
+}
+
+export function oficialPorAtender(token) {
+    return request(`${OF}/por-atender`, { headers: rifaHeaders(token) });
+}
+
+export function oficialAtendido(token, id, nota) {
+    return ofPost(token, `/envios/${id}/atendido`, { nota });
+}
+
+export function oficialRetenciones(token) {
+    return request(`${OF}/retenciones`, { headers: rifaHeaders(token) });
+}
+
+export function oficialRetener(token, numero, motivo) {
+    return ofPost(token, '/retenciones', { numero, motivo });
+}
+
+export function oficialLiberar(token, numero) {
+    return ofPost(token, '/retenciones', { numero, quitar: true });
+}
+
+export async function oficialImagen(token, numero) {
+    const res = await fetch(`${API_BASE}${OF}/boletas/${numero}/imagen`, { headers: rifaHeaders(token) });
+    if (!res.ok) throw new Error(`Error ${res.status}`);
+    const blob = await res.blob();
+    // Huella calculada en el navegador: se compara con la de la imagen oficial cargada.
+    const hash = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
+    const sha256 = [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    return { url: URL.createObjectURL(blob), sha256 };
+}

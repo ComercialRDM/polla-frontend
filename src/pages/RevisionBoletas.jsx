@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { adminLogin, rifaResumen, rifaLote, rifaImagen, rifaRevisarLote, rifaCambiarCanal, rifaPendientes, rifaEnvioResumen, rifaEnvioConfig, rifaEnvioPrueba, rifaEnvioLote, rifaEnvioReintentarFallidos, rifaEnvioContactoManychat, rifaCorreoResumen, rifaCorreoPrueba, rifaCorreoLote, rifaCorreoReintentar, rifaRecordatorioResumen, rifaRecordatorioConfig, rifaRecordatorioPrueba, rifaRecordatorioLote, rifaCortes, rifaCorte, rifaRevisarCorte, cuenta2faEstado, cuenta2faSetup, cuenta2faConfirmar, cuentaCambiarPassword } from '../api';
+import BoletasOficiales from './BoletasOficiales';
 
 // Revisión y aprobación de las boletas de la rifa del iPhone 18 Pro antes del
 // envío por WhatsApp. Usa la misma sesión de administrador que /dashboardpollardm.
@@ -882,7 +883,7 @@ export default function RevisionBoletas() {
     const [ampliada, setAmpliada] = useState(null);
     const [mensaje, setMensaje] = useState(null);
     const [guardando, setGuardando] = useState(false);
-    const [vista, setVista] = useState('lotes');
+    const [vista, setVista] = useState('oficiales');
     const [cuenta, setCuenta] = useState(null); // { totp_enabled, usuario, rol }
     const [cambiarPw, setCambiarPw] = useState(false);
 
@@ -1005,6 +1006,9 @@ export default function RevisionBoletas() {
                                 {t.total - t.aprobadas - t.rechazadas} por revisar · de {t.total} boletas con WhatsApp
                             </p>
                             <div className="flex gap-2 flex-wrap">
+                                <button type="button" onClick={() => setVista('oficiales')}
+                                    className={`px-4 py-2 rounded-full text-sm font-bold ${vista === 'oficiales' ? 'bg-sky-400 text-zinc-950' : 'bg-sky-500/20 text-sky-200'}`}>
+                                    🎟️ Boletas oficiales</button>
                                 <button type="button" onClick={() => setVista('lotes')}
                                     className={`px-4 py-2 rounded-full text-sm font-bold ${vista === 'lotes' ? 'bg-white text-zinc-950' : 'bg-zinc-800 text-zinc-300'}`}>
                                     📲 Lotes WhatsApp ({t.total})</button>
@@ -1013,13 +1017,13 @@ export default function RevisionBoletas() {
                                     📵 Pendientes por enviar ({resumen.pendientes?.boletas ?? 0})</button>
                                 <button type="button" onClick={() => setVista('correo')}
                                     className={`px-4 py-2 rounded-full text-sm font-bold ${vista === 'correo' ? 'bg-white text-zinc-950' : 'bg-zinc-800 text-zinc-300'}`}>
-                                    📧 Correo</button>
+                                    📧 Correo (histórico)</button>
                                 <button type="button" onClick={() => setVista('cortes')}
                                     className={`px-4 py-2 rounded-full text-sm font-bold ${vista === 'cortes' ? 'bg-white text-zinc-950' : 'bg-zinc-800 text-zinc-300'}`}>
                                     🕐 Cortes (Alegra)</button>
                                 <button type="button" onClick={() => setVista('envio')}
                                     className={`px-4 py-2 rounded-full text-sm font-bold ${vista === 'envio' ? 'bg-white text-zinc-950' : 'bg-zinc-800 text-zinc-300'}`}>
-                                    📤 Envío WhatsApp</button>
+                                    📤 Envío WhatsApp (histórico)</button>
                             </div>
                             {vista === 'lotes' && <div className="flex gap-1.5 flex-wrap">
                                 {resumen.lotes.map((l) => (
@@ -1034,7 +1038,7 @@ export default function RevisionBoletas() {
             </header>
 
             <div className="max-w-6xl mx-auto px-4 pt-5 flex flex-col gap-5">
-                {resumen && (verificado ? (
+                {resumen && vista !== 'oficiales' && (verificado ? (
                     <p className="rounded-xl bg-emerald-500/10 border border-emerald-500/40 px-4 py-3 text-sm text-emerald-200">
                         ✅ Lista de cancelados de WhatsApp verificada el {new Date(resumen.verificacion_cancelados.creado_en).toLocaleString('es-CO')}. {resumen.verificacion_cancelados.detalle}
                     </p>
@@ -1046,6 +1050,12 @@ export default function RevisionBoletas() {
                 ))}
                 {mensaje && (
                     <p className={`rounded-xl px-4 py-3 text-sm ${mensaje.tipo === 'ok' ? 'bg-emerald-500/10 text-emerald-200' : 'bg-red-500/15 text-red-200'}`}>{mensaje.texto}</p>
+                )}
+                {vista === 'oficiales' && <BoletasOficiales token={token} rol={cuenta?.rol} manejar={manejar} onAmpliar={setAmpliada} />}
+                {(vista === 'envio' || vista === 'correo') && (
+                    <p className="rounded-xl bg-amber-400/10 border border-amber-400/50 px-4 py-3 text-sm text-amber-100">
+                        ⛔ Histórico de las boletas <b>anteriores</b>. Ya no se pueden enviar: fueron reemplazadas por las oficiales (pestaña "Boletas oficiales").
+                    </p>
                 )}
                 {vista === 'envio' && <Envio token={token} />}
                 {vista === 'correo' && <Correo token={token} />}
